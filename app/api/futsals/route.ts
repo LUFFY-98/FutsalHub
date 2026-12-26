@@ -1,27 +1,28 @@
-import { NextResponse } from "next/server";
-import { q } from "@/lib/db";
+import { query } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 
-// GET /api/futsals          -> all futsals
-// GET /api/futsals?mine=1   -> the logged-in owner's futsal
+// GET /api/futsals          all futsals with weekday and weekend price
+// GET /api/futsals?mine=1   only the futsal of the logged-in owner
 export async function GET(req: Request) {
-  try {
-    const mine = new URL(req.url).searchParams.get("mine");
-    let where = "";
-    let args: unknown[] = [];
-    if (mine) {
-      const u = await getUser();
-      if (!u || u.role !== "owner") return NextResponse.json([], { status: 401 });
-      where = "WHERE f.owner_id=?";
-      args = [u.id];
-    }
-    const rows = await q(`SELECT f.id,f.name,f.address,f.lat,f.lng,
-      (SELECT price FROM pricing WHERE futsal_id=f.id AND dow=1) AS weekday,
-      (SELECT price FROM pricing WHERE futsal_id=f.id AND dow=6) AS weekend
-      FROM futsals f ${where} ORDER BY f.name`, args);
-    return NextResponse.json(rows.map((r) => ({ ...r, lat: Number(r.lat), lng: Number(r.lng) })));
-  } catch (e) {
-    console.error("GET /api/futsals failed:", e);
-    return NextResponse.json({ error: "Could not reach the database. Check the terminal." }, { status: 500 });
+  const mine = new URL(req.url).searchParams.get("mine");
+
+  if (mine) {
+    const user = await getUser();
+    if (user?.role !== "owner")
+      return Response.json({ error: "Please log in with an owner account." }, { status: 403 });
+    const [futsal] = await query("SELECT * FROM futsals WHERE owner_id = ?", [user.id]);
+    if (!futsal) return Response.json({ error: "No futsal found." }, { status: 404 });
+    const prices = await query("SELECT dow, price FROM pricing WHERE futsal_id = ? ORDER BY dow", [futsal.id]);
+    return Response.json({ futsal, prices });
   }
+
+  // Monday (1) is shown as the weekday price, Saturday (6) as the weekend price
+  const futsals = await query(
+    `SELECT futsals.*, weekday.price AS weekday_price, weekend.price AS weekend_price
+     FROM futsals
+     LEFT JOIN pricing AS weekday ON weekday.futsal_id = futsals.id AND weekday.dow = 1
+     LEFT JOIN pricing AS weekend ON weekend.futsal_id = futsals.id AND weekend.dow = 6
+     ORDER BY futsals.name`
+  );
+  return Response.json(futsals);
 }

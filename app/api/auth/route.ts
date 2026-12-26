@@ -1,53 +1,69 @@
-import { NextResponse } from "next/server";
-import { q, pool } from "@/lib/db";
-import { passwordOk, validCoords } from "@/lib/validate";
-import { checkPw, clearSession, hashPw, setSession } from "@/lib/auth";
+import { db, query } from "@/lib/db";
+import { checkPassword, hashPassword, login, logout } from "@/lib/auth";
+import { validLocation, validPassword } from "@/lib/validate";
 
+// POST /api/auth   action = "register", "login" or "logout"
 export async function POST(req: Request) {
-  const b = await req.json();
-  if (b.action === "logout") { await clearSession(); return NextResponse.json({ ok: true }); }
-  const email = String(b.email ?? "").trim().toLowerCase();
-  const password = String(b.password ?? "");
-  if (!/^\S+@\S+\.\S+$/.test(email) || !password)
-    return NextResponse.json({ error: "Enter a valid email and password." }, { status: 400 });
+  const data = await req.json();
 
-  if (b.action === "login") {
-    const u = (await q("SELECT id,password_hash FROM users WHERE email=?", [email]))[0];
-    if (!u || !checkPw(password, u.password_hash))
-      return NextResponse.json({ error: "Email or password is incorrect." }, { status: 401 });
-    await setSession(u.id);
-    return NextResponse.json({ ok: true });
+  if (data.action === "logout") {
+    await logout();
+    return Response.json({ ok: true });
   }
 
-  // register
-  const name = String(b.name ?? "").trim();
-  const role = b.role === "owner" ? "owner" : "player";
-  if (!name) return NextResponse.json({ error: "Name is required." }, { status: 400 });
-  if (role === "owner" && !String(b.futsalName ?? "").trim())
-    return NextResponse.json({ error: "Futsal name is required for owners." }, { status: 400 });
-  if (!passwordOk(password))
-    return NextResponse.json({ error: "Password needs 8+ characters, a capital letter, a number and a special character." }, { status: 400 });
-  const lat = Number(b.lat), lng = Number(b.lng);
-  if (role === "owner" && !validCoords(lat, lng))
-    return NextResponse.json({ error: "Enter the exact latitude and longitude of your futsal." }, { status: 400 });
-  if ((await q("SELECT id FROM users WHERE email=?", [email])).length)
-    return NextResponse.json({ error: "That email is already registered." }, { status: 409 });
+  if (data.action === "login") {
+    const users = await query("SELECT * FROM users WHERE email = ?", [data.email]);
+    const user = users[0];
+    if (!user || !checkPassword(data.password, user.password_hash))
+      return Response.json({ error: "Email or password is incorrect." }, { status: 401 });
+    await login(user.id);
+    return Response.json({ role: user.role });
+  }
 
-  const conn = await pool.getConnection();
+  return register(data);
+}
+
+async function register(data: any) {
+  const { name, email, password, futsalName, address, lat, lng } = data;
+  const role = data.role === "owner" ? "owner" : "player";
+
+  if (!name || !email) return Response.json({ error: "Name and email are required." }, { status: 400 });
+  if (!validPassword(password))
+    return Response.json({ error: "Password does not follow the rules." }, { status: 400 });
+  if (role === "owner" && !futsalName)
+    return Response.json({ error: "Futsal name is required." }, { status: 400 });
+  if (role === "owner" && !validLocation(lat, lng))
+    return Response.json({ error: "Exact latitude and longitude are required." }, { status: 400 });
+
+  // Transaction: save user + futsal + 7 prices together, or save nothing
+  const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
-    const [r] = await conn.query("INSERT INTO users(name,email,password_hash,role) VALUES(?,?,?,?)", [name, email, hashPw(password), role]);
-    const uid = (r as { insertId: number }).insertId;
+    const [user]: any = await conn.query(
+      "INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+      [name, email, hashPassword(password), role]
+    );
+
     if (role === "owner") {
-      const [f] = await conn.query("INSERT INTO futsals(owner_id,name,address,lat,lng) VALUES(?,?,?,?,?)",
-        [uid, b.futsalName.trim(), b.address ?? null, lat, lng]);
-      const fid = (f as { insertId: number }).insertId;
-      for (let d = 0; d < 7; d++)
-        await conn.query("INSERT INTO pricing VALUES(?,?,?)", [fid, d, d === 0 || d === 6 ? 1400 : 1200]);
+      const [futsal]: any = await conn.query(
+        "INSERT INTO futsals (owner_id, name, address, lat, lng) VALUES (?, ?, ?, ?, ?)",
+        [user.insertId, futsalName, address, lat, lng]
+      );
+      for (let day = 0; day <= 6; day++) {
+        const price = day === 0 || day === 6 ? 1400 : 1200; // weekend : weekday
+        await conn.query("INSERT INTO pricing (futsal_id, dow, price) VALUES (?, ?, ?)", [futsal.insertId, day, price]);
+      }
     }
+
     await conn.commit();
-    await setSession(uid);
-    return NextResponse.json({ ok: true });
-  } catch { await conn.rollback(); return NextResponse.json({ error: "Could not register." }, { status: 500 }); }
-  finally { conn.release(); }
+    await login(user.insertId);
+    return Response.json({ role });
+  } catch (e: any) {
+    await conn.rollback();
+    if (e.code === "ER_DUP_ENTRY")
+      return Response.json({ error: "That email is already registered." }, { status: 409 });
+    throw e;
+  } finally {
+    conn.release();
+  }
 }

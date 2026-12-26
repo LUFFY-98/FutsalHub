@@ -1,25 +1,36 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
-import { q } from "./db";
-const secret = process.env.AUTH_SECRET || "dev-secret";
-const sign = (v: string) => crypto.createHmac("sha256", secret).update(v).digest("hex");
-export const hashPw = (p: string) => {
-  const s = crypto.randomBytes(16).toString("hex");
-  return s + ":" + crypto.scryptSync(p, s, 32).toString("hex");
-};
-export const checkPw = (p: string, h: string) => {
-  const [s, k] = h.split(":");
-  return crypto.timingSafeEqual(Buffer.from(k, "hex"), crypto.scryptSync(p, s, 32));
-};
-export async function setSession(id: number) {
-  (await cookies()).set("sid", `${id}.${sign(String(id))}`, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 604800 });
+import { query } from "./db";
+
+// ---- Password: we save "salt:hash", never the real password ----
+export function hashPassword(password: string, salt = crypto.randomBytes(16).toString("hex")) {
+  return salt + ":" + crypto.scryptSync(password, salt, 32).toString("hex");
 }
-export async function clearSession() { (await cookies()).delete("sid"); }
-export type User = { id: number; name: string; email: string; role: "player" | "owner" };
-export async function getUser(): Promise<User | null> {
-  const c = (await cookies()).get("sid")?.value;
-  if (!c) return null;
-  const [id, sig] = c.split(".");
-  if (sig !== sign(id)) return null;
-  return (await q<User>("SELECT id,name,email,role FROM users WHERE id=?", [id]))[0] ?? null;
+
+export function checkPassword(password: string, saved: string) {
+  const salt = saved.split(":")[0];
+  return hashPassword(password, salt) === saved;
+}
+
+// ---- Login cookie: "userId.signature" ----
+function sign(id: string) {
+  return id + "." + crypto.createHmac("sha256", process.env.AUTH_SECRET || "dev-secret").update(id).digest("hex");
+}
+
+export async function login(id: number) {
+  (await cookies()).set("session", sign(String(id)), { httpOnly: true });
+}
+
+export async function logout() {
+  (await cookies()).delete("session");
+}
+
+// Returns the logged-in user, or null
+export async function getUser() {
+  const cookie = (await cookies()).get("session")?.value;
+  if (!cookie) return null;
+  const id = cookie.split(".")[0];
+  if (sign(id) !== cookie) return null; // someone changed the cookie
+  const users = await query("SELECT * FROM users WHERE id = ?", [id]);
+  return users[0] || null;
 }

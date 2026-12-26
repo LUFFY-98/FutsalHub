@@ -1,15 +1,20 @@
 import mysql from "mysql2/promise";
-const g = globalThis as unknown as { pool?: mysql.Pool };
-export const pool = (g.pool ??= mysql.createPool({
+
+// Connection to the MySQL database. The values come from .env.local
+export const db = mysql.createPool({
   host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT ?? 3306),
+  port: Number(process.env.DB_PORT),
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
-  dateStrings: true,
-}));
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function q<T = any>(sql: string, p: unknown[] = []): Promise<T[]> {
-  const [rows] = await pool.query(sql, p);
-  return rows as T[];
+  // Needed for the first login after MySQL restarts. Only allowed on our own computer.
+  allowPublicKeyRetrieval: ["localhost", "127.0.0.1"].includes(process.env.DB_HOST),
+  dateStrings: true, // give dates as "2026-12-25" text
+});
+
+// Run one SQL query and return its result.
+// Every ? in the SQL is replaced by a value from the list.
+export async function query(sql: string, values: any[] = []): Promise<any> {
+  const [result] = await db.query(sql, values);
+  return result;
 }

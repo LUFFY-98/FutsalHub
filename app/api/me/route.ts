@@ -1,3 +1,7 @@
-import { NextResponse } from "next/server";
 import { getUser } from "@/lib/auth";
-export async function GET() { return NextResponse.json({ user: await getUser() }); }
+
+// GET /api/me   who is logged in?
+export async function GET() {
+  const user = await getUser();
+  return Response.json(user && { id: user.id, name: user.name, role: user.role });
+}

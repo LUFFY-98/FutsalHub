@@ -1,9 +1,16 @@
+// Password rules, used by the register form and by the server
 export const passwordRules = [
-  { label: "At least 8 characters", test: (p: string) => p.length >= 8 },
-  { label: "One capital letter", test: (p: string) => /[A-Z]/.test(p) },
-  { label: "One number", test: (p: string) => /\d/.test(p) },
-  { label: "One special character (e.g. @ # $ !)", test: (p: string) => /[^A-Za-z0-9]/.test(p) },
+  { text: "At least 8 characters", test: (p: string) => p.length >= 8 },
+  { text: "One capital letter", test: (p: string) => /[A-Z]/.test(p) },
+  { text: "One number", test: (p: string) => /[0-9]/.test(p) },
+  { text: "One special character", test: (p: string) => /[^A-Za-z0-9]/.test(p) },
 ];
-export const passwordOk = (p: string) => passwordRules.every((r) => r.test(p));
-export const validCoords = (lat: number, lng: number) =>
-  Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+
+export function validPassword(password = "") {
+  return passwordRules.every((rule) => rule.test(password));
+}
+
+export function validLocation(lat: any, lng: any) {
+  if (!lat || !lng) return false;
+  return Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180;
+}
